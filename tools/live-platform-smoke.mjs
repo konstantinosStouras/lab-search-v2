@@ -25,9 +25,10 @@ const {chromium}=await import(process.env.PW?pathToFileURL(process.env.PW):'play
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined),headless:true});
 const output=resolve(process.env.LIVE_SEARCH_OUTPUT||'.integration-work/live-checks');await mkdir(output,{recursive:true});
 const receipt={tag,profile,startedAt:new Date().toISOString(),manifest,checks:[]};
+let context;
 function check(value,message){assert.ok(value,message);receipt.checks.push(message);}
 try{
-  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+  context=await browser.newContext({viewport:{width:1440,height:1000}});
   const platform=await context.newPage();
   await platform.goto(base+'/simulation/',{waitUntil:'domcontentloaded'});
   await platform.waitForFunction(()=>window.SimPlatform&&typeof window.SimPlatform.launch==='function');
@@ -103,7 +104,20 @@ try{
   check(true,'platform receives completed marker');
   check(errors.length===0,'no browser exceptions: '+errors.join('; '));
   receipt.cleanup={platformStudents:['simPlatformStudents/'+receipt.platformUid],platformRecovery:['simPlatformRecovery/'+hash(profile.email)],platformApproval:['simPlatformApprovals/'+approvalKey],searchRun:['runs/'+tag,'runCodes/'+tag,'runCounts/'+tag],searchParticipant:['participants/'+tag+'__'+tag,'roster/'+tag+'__'+tag],searchEvents:{field:'run_id',equals:tag},authUsers:{'simulation-platform-233cf':receipt.platformUid,'search-with-ai-456d7':receipt.searchUid}};
+  if(process.env.LIVE_IDEA_SESSION){
+    const modulePath=resolve(process.env.LIVE_IDEA_MODULE||'tools/live-idea-smoke.mjs');
+    const {runIdeaSmoke}=await import(pathToFileURL(modulePath));
+    receipt.idea=await runIdeaSmoke({context,platform,launchProfile:receipt.launchProfile,platformUid:receipt.platformUid,sessionId:process.env.LIVE_IDEA_SESSION,output});
+  }
   receipt.passed=true;receipt.finishedAt=new Date().toISOString();
   console.log('LIVE PLATFORM SMOKE PASSED: '+receipt.checks.length+' checks; 28 rounds; synthetic tag '+tag);
 }catch(error){receipt.error=String(error.stack||error);throw error;}
-finally{await writeFile(resolve(output,tag+'.json'),JSON.stringify(receipt,null,2));await browser.close();}
+finally{
+  if(context){
+    // Kept only in the gitignored test output so a failed run can resume the
+    // same synthetic identities instead of registering another participant.
+    await context.storageState({path:resolve(output,tag+'-browser.json'),indexedDB:true}).catch(()=>{});
+    if(receipt.error)for(const [i,page]of context.pages().entries())await page.screenshot({path:resolve(output,tag+'-failure-'+i+'.png'),fullPage:true}).catch(()=>{});
+  }
+  await writeFile(resolve(output,tag+'.json'),JSON.stringify(receipt,null,2));await browser.close();
+}
