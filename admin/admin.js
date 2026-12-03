@@ -1493,7 +1493,11 @@
         sort: function (r) { return r.claimedAt || null; } },
       { key: 'enrolled', label: 'Enrolled',
         cell: function (r) { return esc(enrolledAs(r)); },
-        sort: function (r) { return enrolledAs(r); } }
+        sort: function (r) { return enrolledAs(r); } },
+      { key: 'device', label: 'Device access',
+        cell: function (r) { return r.claimedByUid && !LOCAL && !isDone(current)
+          ? '<button class="btn btn-small" type="button" data-release-device="' + esc(r.code) + '">Release device</button>' : '—'; },
+        sort: function (r) { return r.claimedByUid ? 1 : 0; } }
     ];
   }
 
@@ -1607,6 +1611,20 @@
         }).join('') + '</tbody>'
       : '<tbody><tr><td class="muted">No participants yet. In <b>open</b> roster mode a class-platform student ID enrols itself on first entry.</td></tr></tbody>';
 
+    $('roster-table').querySelectorAll('[data-release-device]').forEach(function (button) {
+      button.onclick = function () {
+        var code = button.getAttribute('data-release-device');
+        if (!confirm('Release device access for participant ' + code + '?\n\nClose their old study tab first. Their registration, progress, scores and assigned sequence will be kept. The participant can then reopen the study from the Simulation Platform on their new device.')) return;
+        button.disabled = true;
+        FB.releaseParticipantDevice(current.id, code).then(function () {
+          FB.audit(current.id, 'release_device', code).catch(function () {});
+          renderRoster();
+        }).catch(function (error) {
+          button.disabled = false;
+          alert('Device access could not be released: ' + String(error && error.message || error));
+        });
+      };
+    });
     $('roster-table').querySelectorAll('th[data-sk]').forEach(function (th) {
       th.onclick = function () {
         var k = th.dataset.sk;

@@ -107,7 +107,7 @@ function normCode(c) {
 }
 function normRunId(r) {
   const s = String(r == null ? '' : r).trim();
-  if (!s || s.length > 128) throw new HttpsError('invalid-argument', 'Bad run id.');
+  if (!s || s.length > 128 || s.includes('/')) throw new HttpsError('invalid-argument', 'Bad run id.');
   return s;
 }
 function rosterRef(runId, code) { return db.collection('roster').doc(runId + '__' + code); }
@@ -122,7 +122,7 @@ async function requireOwner(uid, runId, code) {
   const snap = await rosterRef(runId, code).get();
   if (!snap.exists) throw new HttpsError('permission-denied', 'That code has not been claimed.');
   const d = snap.data() || {};
-  if (d.claimedByUid && d.claimedByUid !== uid) {
+  if (d.claimedByUid !== uid) {
     throw new HttpsError('permission-denied', 'That code belongs to another session.');
   }
   return d;
@@ -152,7 +152,7 @@ async function planFor(art, code, sequence) {
 const SEQ_STOP = 900, SEQ_ROUND_END = 901;
 
 async function appendEvent(runId, code, row) {
-  const id = String(code).replace(/[^\w-]/g, '_') + '__srv__' +
+  const id = 'v2__' + encodeURIComponent(JSON.stringify([runId, code])) + '__srv__' +
     String(row.seq != null ? row.seq : Date.now()).padStart(9, '0');
   await db.collection('events').doc(id).set(Object.assign({
     run_id: runId, participant_code: code, pid: code,
@@ -174,17 +174,21 @@ exports.claimCode = onCall(async (req) => {
   const ref = rosterRef(runId, code);
 
   const out = await db.runTransaction(async (tx) => {
+    const liveRun = await tx.get(db.collection('runs').doc(runId));
+    if (!liveRun.exists) throw new HttpsError('not-found', 'No such run.');
+    const run = liveRun.data() || {};
+    const ops = Object.assign({}, (run.params && run.params.ops) || {}, run.ops || {});
     const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() || {}) : {};
+    const now = Date.now();
+    if (existing.claimedByUid !== uid && (run.status === 'closed' || run.status === 'archived' || ops.entryOpen === false ||
+        (ops.windowFrom && Date.parse(ops.windowFrom) > now) || (ops.windowTo && Date.parse(ops.windowTo) < now))) {
+      throw new HttpsError('failed-precondition', 'This class session is closed to new participants.');
+    }
     if (snap.exists) {
       const d = snap.data() || {};
       if (d.claimedByUid && d.claimedByUid !== uid) {
-        // Resumption from another device is the ordinary case (§17.7); re-bind
-        // rather than lock a participant out of their own session.
-        if (art.params.ops.allowResume === false) {
-          throw new HttpsError('permission-denied', 'That code is already in use.');
-        }
-        tx.set(ref, { claimedByUid: uid, rebindAt: Date.now() }, { merge: true });
-        return { ok: true, sequence: d.sequence, buttonOrder: d.buttonOrder || null, resumed: true };
+        throw new HttpsError('permission-denied', 'That code is already in use. Reopen the original browser or ask your instructor to release it.');
       }
       if (!d.claimedByUid) {
         tx.set(ref, { claimedByUid: uid, claimedAt: Date.now(), status: 'started' }, { merge: true });

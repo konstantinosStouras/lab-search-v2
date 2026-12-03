@@ -546,7 +546,8 @@
         }
       });
 
-      var rec = {};
+      var rec = {}, startRec = {};
+      if (sessionStart && sessionStart.info) { try { startRec = JSON.parse(sessionStart.info) || {}; } catch (e) {} }
       if (sessionEnd && sessionEnd.info) { try { rec = JSON.parse(sessionEnd.info) || {}; } catch (e) {} }
       var breakMin = (CFG && CFG.BREAK_MIN_MS) || 300000;
       var breaks = gaps.filter(function (g) { return g >= breakMin; });
@@ -650,6 +651,13 @@
         platform_sim: (rec.platform && rec.platform.sim) || null,
         platform_session: (rec.platform && rec.platform.session) || null
       };
+
+      // Full registration survives custom/shorter simulation forms. Include it
+      // for unfinished participants too, using the initial session snapshot.
+      var platform = rec.platform || startRec.platform || {};
+      ['name', 'email', 'studentId', 'age', 'gender', 'nationality', 'country', 'levelOfStudy', 'workExperience', 'occupation', 'industry', 'englishFluency', 'createdAt', 'updatedAt'].forEach(function (k) {
+        row['platform_' + k] = platform[k] != null ? platform[k] : (reg['platform_' + k] != null ? reg['platform_' + k] : null);
+      });
 
       // The total the session once REPORTED to a participant whose rounds were
       // retro-corrected, kept beside the corrected total (only-when-held, like

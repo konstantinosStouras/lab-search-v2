@@ -72,6 +72,7 @@ window.Logger = (function () {
   var lastActionT = null;
   var timer = null;
   var LOG_KEY = '';
+  var nextSequence = 0;
   var sinks = [];
   var teleSinks = [];
 
@@ -120,8 +121,18 @@ window.Logger = (function () {
 
   function init(baseFields) {
     base = baseFields || {};
-    LOG_KEY = 'searchv2:log:' + (base.participant_code || base.session || 'anon');
+    var participant = base.participant_code || base.session || 'anon';
+    LOG_KEY = 'searchv2:log:v2:' + encodeURIComponent(base.run_id || base.sessionCode || 'standalone') + ':' + encodeURIComponent(participant);
     loadMirror();
+    if (!mirror.length) {
+      try {
+        var legacy = JSON.parse(localStorage.getItem('searchv2:log:' + participant) || '[]');
+        mirror = legacy.filter(function (e) {
+          return base.run_id ? e.run_id === base.run_id : !e.run_id && (e.sessionCode || null) === (base.sessionCode || null);
+        });
+      } catch (e) {}
+    }
+    nextSequence = mirror.reduce(function (n, e) { return Math.max(n, (Number(e.seq) || 0) + 1); }, 0);
     if (timer) clearInterval(timer);
     timer = setInterval(flushTelemetry, CFG.BATCH_MS);
     window.addEventListener('visibilitychange', function () {
@@ -152,10 +163,10 @@ window.Logger = (function () {
   function log(event, extra) {
     if (stopped) return null;
     var e = build(event, extra);
-    e.seq = mirror.length;
+    e.seq = nextSequence++;
     mirror.push(e);
     saveMirror();
-    for (var i = 0; i < sinks.length; i++) { try { sinks[i](e, e.seq); } catch (err) { /* isolate */ } }
+    for (var i = 0; i < sinks.length; i++) { try { sinks[i](e, mirror.length - 1); } catch (err) { /* isolate */ } }
     return e;
   }
   function onEvent(fn) { if (typeof fn === 'function') sinks.push(fn); }
@@ -184,11 +195,11 @@ window.Logger = (function () {
       value: rows.length,
       info: JSON.stringify(rows).slice(0, 900000)
     });
-    doc.seq = mirror.length;
+    doc.seq = nextSequence++;
     mirror.push(doc);
     saveMirror();
-    for (var i = 0; i < teleSinks.length; i++) { try { teleSinks[i](doc, doc.seq, rows); } catch (e) { /* isolate */ } }
-    for (var j = 0; j < sinks.length; j++) { try { sinks[j](doc, doc.seq); } catch (e2) { /* isolate */ } }
+    for (var i = 0; i < teleSinks.length; i++) { try { teleSinks[i](doc, mirror.length - 1, rows); } catch (e) { /* isolate */ } }
+    for (var j = 0; j < sinks.length; j++) { try { sinks[j](doc, mirror.length - 1); } catch (e2) { /* isolate */ } }
   }
 
   // ---- action clock --------------------------------------------------------

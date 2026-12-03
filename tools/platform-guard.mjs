@@ -16,7 +16,7 @@
          and the platform's answer travels with the row, flagged as its source
          — and since field of study was dropped (2026-08) that is EVERY item
          this study asks, so the phase shows no screen at all on a launch;
-       · nothing else from the profile is stored — no name, no e-mail address.
+       · the complete registration is saved with the participant and their play data.
 
      STUDY → PLATFORM
        · finishing writes `session_end` carrying `pid`, which is exactly what
@@ -28,18 +28,19 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PW = process.env.PW || '/opt/node22/lib/node_modules/playwright/index.mjs';
-const { chromium } = await import(PW);
+const { chromium } = await import(pathToFileURL(PW));
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PLATFORM = process.env.PLATFORM_ROOT || resolve(APP, '../simulation-platform');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json' };
 const srv = createServer(async (req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.endsWith('/')) p += 'index.html';
   try {
-    const b = await readFile(join(ROOT, p));
+    const b = p === '/simulation/prefill.js' ? await readFile(join(PLATFORM, 'prefill.js')) : await readFile(join(APP, p.replace(/^\/lab\/search-v2\//, '')));
     res.writeHead(200, { 'content-type': MIME[extname(p)] || 'application/octet-stream' });
     res.end(b);
   } catch { res.writeHead(404); res.end('not found'); }
@@ -59,15 +60,16 @@ const ok = (c, m, extra) => {
 const PROFILE = {
   studentId: '22345678', name: 'Test Student', email: 'test.student@ucdconnect.ie',
   age: '20-24', gender: 'Female', nationality: 'Ireland', country: 'Ireland',
-  levelOfStudy: 'Undergraduate', workExperience: '0-1 years', occupation: 'Student'
+  levelOfStudy: 'Undergraduate', workExperience: '1', occupation: 'Student', industry: 'Education', englishFluency: 'Fluent'
 };
 const HANDOFF = { sim: 'search-v2', session: 'CLASS1', profile: PROFILE, ts: Date.now() };
 
 const br = await chromium.launch({ executablePath: process.env.CHROMIUM || '/opt/pw-browsers/chromium' });
 const ctx = await br.newContext({ viewport: { width: 1440, height: 1000 } });
 await ctx.route(/gstatic\.com|googleapis\.com/, r => r.abort());
+await ctx.route('**/firebase-config.js', r => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG = {};' }));
 await ctx.addInitScript(h => {
-  try { localStorage.setItem('simp:handoff:v1', JSON.stringify(h)); } catch (e) {}
+  try { localStorage.setItem('simp:handoff:v1', JSON.stringify(h)); localStorage.setItem('simp:profile:v1', JSON.stringify(h.profile)); } catch (e) {}
 }, HANDOFF);
 
 const errors = [];
@@ -96,7 +98,7 @@ ok(base && base.pid === PROFILE.studentId,
 ok(base && base.code === PROFILE.studentId, 'and participant_code is the same value, so the two never drift');
 ok(base && base.sessionCode === 'CLASS1', 'the run code from ?code= is stamped on every row');
 
-// No identifying information from the profile is stored anywhere in the log.
+// The full platform registration is recorded with the participant's session.
 const leak = await pg.evaluate(p => {
   const blob = JSON.stringify(window.Logger.getEvents());
   return {
@@ -104,8 +106,8 @@ const leak = await pg.evaluate(p => {
     email: blob.indexOf(p.email) >= 0
   };
 }, PROFILE);
-ok(!leak.name, 'the student’s NAME never reaches this study’s log');
-ok(!leak.email, 'nor their e-mail address — §11 keeps the study to anonymous codes');
+ok(leak.name, 'the student’s name is saved with this study’s log');
+ok(leak.email, 'the student’s e-mail is saved with this study’s log');
 
 // ── registration takes what the platform already knows ────────────────────
 // Background is asked ONCE, before the study (it used to be the exit survey's
@@ -133,7 +135,7 @@ ok((await pg.locator('#s-registration.active').count()) === 0 &&
    (await pg.locator('#s-instructions.active').count()) === 1,
   'so consent leads straight to the instructions — no registration screen is shown at all');
 const regState = await pg.evaluate(() => {
-  const s = JSON.parse(localStorage.getItem('searchv2:v3:state:' + window.SVApp.state().code) || '{}');
+  const s = JSON.parse(localStorage.getItem('searchv2:v4:state:CLASS1:' + window.SVApp.state().code) || '{}');
   return { done: s.regDone === true, ms: (s.phaseMs || {}).registration };
 });
 ok(regState.done === true,
@@ -161,7 +163,7 @@ ok(!bg.some(x => /platform_fieldOfStudy/.test(x)),
 // ── the exit survey no longer asks background at all ──────────────────────
 await pg.evaluate(() => {
   // Jump to the survey through the app's own state, exactly as a resume would.
-  const key = 'searchv2:v3:state:' + window.SVApp.state().code;
+  const key = 'searchv2:v4:state:CLASS1:' + window.SVApp.state().code;
   const s = JSON.parse(localStorage.getItem(key) || '{}');
   s.phase = 'survey'; s.roundPtr = 28; s.results = []; s.totalScore = 0;
   localStorage.setItem(key, JSON.stringify(s));
@@ -206,8 +208,9 @@ ok(end && typeof end.t === 'number', 'and a timestamp, which the verifier uses f
 // ── a rehearsal must do neither ────────────────────────────────────────────
 const sandbox = await br.newContext({ viewport: { width: 1440, height: 1000 } });
 await sandbox.route(/gstatic\.com|googleapis\.com/, r => r.abort());
+await sandbox.route('**/firebase-config.js', r => r.fulfill({ contentType: 'text/javascript', body: 'window.FIREBASE_CONFIG = {};' }));
 await sandbox.addInitScript(h => {
-  try { localStorage.setItem('simp:handoff:v1', JSON.stringify(h)); } catch (e) {}
+  try { localStorage.setItem('simp:handoff:v1', JSON.stringify(h)); localStorage.setItem('simp:profile:v1', JSON.stringify(h.profile)); } catch (e) {}
 }, HANDOFF);
 const sp = await sandbox.newPage();
 await sp.goto(BASE + '?preview=1&debug=1&key=stouras&code=CLASS1');

@@ -25,7 +25,7 @@ service cloud.firestore {
     // Admin allow-list. Add more addresses if you have co-admins.
     function isAdmin() {
       return isSignedIn()
-        && request.auth.token.email in ['admin@admin.com'];
+        && request.auth.token.get('email', '') in ['admin@admin.com'];
     }
 
     // ---- the event log ---------------------------------------------------
@@ -39,9 +39,14 @@ service cloud.firestore {
     // participant codes are university student IDs, so the ids are guessable, and
     // one participant could otherwise rewrite the values in another's rows.
     match /events/{eventId} {
-      allow create: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.get('server', false) != true
+        && (request.resource.data.get('run_id', null) == null
+          || claimsThisCode(request.resource.data.run_id + '__' + request.resource.data.participant_code));
       allow update: if isAdmin();
-      allow read:   if isAdmin();
+      allow get: if isAdmin() || (isSignedIn() && (resource == null || resource.data.get('ownerUid', '') == request.auth.uid));
+      allow list: if isAdmin();
       allow delete: if isAdmin();
     }
 
@@ -119,9 +124,14 @@ service cloud.firestore {
       allow get:   if isSignedIn();
       allow list:  if isAdmin();
       allow create: if isAdmin()
-        || (isSignedIn() && request.resource.data.claimedByUid == request.auth.uid);
+        || (isSignedIn() && request.resource.data.claimedByUid == request.auth.uid
+          && entryId == request.resource.data.runId + '__' + request.resource.data.code
+          && localRunOpen(request.resource.data.runId));
       allow update: if isAdmin()
-        || (isSignedIn() && request.resource.data.claimedByUid == request.auth.uid);
+        || (isSignedIn() && request.resource.data.claimedByUid == request.auth.uid
+          && resource.data.get('claimedByUid', '') in ['', null, request.auth.uid]
+          && (resource.data.get('claimedByUid', '') == request.auth.uid || localEntryOpen(resource.data.runId))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['claimedByUid', 'claimedAt', 'status', 'completedAt']));
       allow delete: if isAdmin();
     }
 
@@ -144,12 +154,22 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/roster/$(entryId))
         && get(/databases/$(database)/documents/roster/$(entryId)).data.claimedByUid == request.auth.uid;
     }
+    function localEntryOpen(runId) {
+      let run = get(/databases/$(database)/documents/runs/$(runId)).data;
+      return run.get('serverMode', false) != true
+        && !(run.get('status', 'open') in ['closed', 'archived'])
+        && run.get('ops', {}).get('entryOpen', run.get('params', {}).get('ops', {}).get('entryOpen', true)) != false;
+    }
+    function localRunOpen(runId) {
+      let run = get(/databases/$(database)/documents/runs/$(runId)).data;
+      return localEntryOpen(runId)
+        && run.get('ops', {}).get('rosterMode', run.get('params', {}).get('ops', {}).get('rosterMode', 'open')) == 'open';
+    }
     match /participants/{entryId} {
       allow read:  if isAdmin()
-        || (isSignedIn() && resource.data.uid == request.auth.uid)
         || claimsThisCode(entryId);
-      allow create: if isSignedIn();
-      allow update: if isAdmin() || isSignedIn();
+      allow create, update: if isAdmin() || (claimsThisCode(entryId)
+        && request.resource.data.uid == request.auth.uid);
       allow delete: if isAdmin();
 
       // The per-round server state — what has been queried and revealed, and the

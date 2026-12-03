@@ -125,7 +125,14 @@
   }
 
   // ---- persistence ---------------------------------------------------------
-  function stateKey() { return 'searchv2:v3:state:' + (S && S.code ? S.code : 'anon'); }
+  function runScope() { return (RUN && RUN.id) || (PUB && PUB.id) || (P && P.ops && P.ops.runCode) || 'standalone'; }
+  function stateKey(code) { return 'searchv2:v4:state:' + encodeURIComponent(runScope()) + ':' + encodeURIComponent(code || (S && S.code) || 'anon'); }
+  function sameRun(saved) {
+    if (!saved) return false;
+    var id = (RUN && RUN.id) || (PUB && PUB.id) || null;
+    var code = (P && P.ops && P.ops.runCode) || null;
+    return id ? saved.runId === id : !saved.runId && (saved.runCode || null) === code;
+  }
   function save() {
     if (PREVIEW || wiped) return;
     // The moment they were last seen. It is what the NEXT boot subtracts to get
@@ -189,14 +196,24 @@
   // is deferred, so it runs after this script, and the participant code has to be
   // resolved during boot. Same contract, same freshness rule, same sim guard;
   // prefill.js still owns the completion marker, which is needed much later.
+  var PROFILE_FIELDS = ['name', 'email', 'studentId', 'age', 'gender', 'nationality', 'country', 'levelOfStudy', 'workExperience', 'occupation', 'industry', 'englishFluency', 'createdAt', 'updatedAt'];
+  function snapshotPlatform(h) {
+    var out = { source: 'simulation-platform', sim: 'search-v2', session: h.session || null };
+    PROFILE_FIELDS.forEach(function (k) { if (h.profile[k] != null && typeof h.profile[k] !== 'object') out[k] = String(h.profile[k]); });
+    if (h.launchId) out.launchId = h.launchId;
+    if (h.uid) out.uid = h.uid;
+    return out;
+  }
   var HANDOFF_KEY = 'simp:handoff:v1';
   var HANDOFF_MAX_AGE_MS = 6 * 60 * 60 * 1000;
   function readHandoff() {
+    if (typeof window.simpReadHandoff === 'function') return window.simpReadHandoff('search-v2');
+    if (new URLSearchParams(location.search).has('simpLaunch')) return null;
     if (window.SIMP_HANDOFF && window.SIMP_HANDOFF.profile) return window.SIMP_HANDOFF;
     var h = null;
     try { h = JSON.parse(localStorage.getItem(HANDOFF_KEY) || 'null'); } catch (e) { return null; }
-    if (!h || !h.profile) return null;
-    if ((Date.now() - (h.ts || 0)) > HANDOFF_MAX_AGE_MS) return null;
+    if (!h || !h.profile || h.v === 2 || h.sim !== 'search-v2') return null;
+    if (!Number.isFinite(h.ts) || h.ts > Date.now() + 60000 || Date.now() - h.ts > HANDOFF_MAX_AGE_MS) return null;
     if (window.SIMP_EXPECT && h.sim !== window.SIMP_EXPECT) return null;
     return h;
   }
@@ -207,7 +224,8 @@
     PREVIEW = (pr.preview === '1' && DEBUG);
     HANDOFF = PREVIEW ? null : readHandoff();   // a rehearsal never consumes a real launch
 
-    var runCode = (pr.code || '').trim().toUpperCase() || null;
+    if (!PREVIEW && pr.simpLaunch && !HANDOFF) { entryProblem('This launch has expired or belongs to a different participant. Return to the Simulation Platform and launch the study again.'); return; }
+    var runCode = String((HANDOFF && HANDOFF.session) || pr.code || '').trim().toUpperCase() || null;
 
     // A REHEARSAL READS THE SESSION TOO. "🧪 Test round" is pressed on a
     // particular session's card to see what THAT session gives a participant —
@@ -225,10 +243,14 @@
         var id = found ? found.id : null;
         var pubP = id ? SVFirebase.getRunPublic(id) : SVFirebase.getRunPublicByCode(runCode);
         return pubP.then(function (pub) {
+          if (HANDOFF && !found && !pub) { entryProblem('Your class session could not be loaded. Please check your connection and try again.'); return; }
           applyRun(found, runCode, pub);
           afterRun(pr, runCode);
         });
-      }).catch(function () { applyRun(null, runCode, null); afterRun(pr, runCode); });
+      }).catch(function () {
+        if (HANDOFF) { entryProblem('Your class session could not be loaded. Please check your connection and try again.'); return; }
+        applyRun(null, runCode, null); afterRun(pr, runCode);
+      });
     } else {
       applyRun(null, runCode, null);
       afterRun(pr, runCode);
@@ -301,12 +323,11 @@
     beginSession(pr, code, closed);
   }
 
-  // §11: no names, no e-mail addresses, no free-text identifier. The Simulation
-  // Platform already holds the student's details, so the study takes ONLY their
-  // student ID — the join key between the two datasets — and nothing else.
+  // Platform identity is authoritative for a platform launch; query parameters
+  // must not attach one student's registration to another student's code.
   function resolveParticipantCode(pr) {
-    var c = (pr.pcode || '').trim();
-    if (!c && HANDOFF && HANDOFF.profile && HANDOFF.profile.studentId) c = String(HANDOFF.profile.studentId).trim();
+    var c = HANDOFF && HANDOFF.profile ? String(HANDOFF.profile.studentId || '').trim() : '';
+    if (!c) c = (pr.pcode || '').trim();
     if (!c) c = (pr.PROLIFIC_PID || '').trim();
     if (!c) { try { c = (localStorage.getItem(ENTRY_KEY) || '').trim(); } catch (e) {} }
     if (!c && DEBUG) c = 'DEBUG1';
@@ -332,7 +353,8 @@
   function beginSession(pr, code, closed) {
     try { localStorage.setItem(ENTRY_KEY, code); } catch (e) {}
 
-    var saved = readLocalState(code);
+    var saved;
+    try { saved = readLocalState(code); } catch (e) { entryProblem(e.message); return; }
     adoptState(saved, pr, code);
     if (closed && !S.completed && S.phase === 'consent') { show('s-closed'); return; }
 
@@ -348,7 +370,7 @@
     var afterClaim = function () { resumeFromCloud(saved, pr, code, finishBoot); };
     if (SERVER_MODE) {
       B.claimCode(code).then(function (r) {
-        if (r && !r.ok && r.reason === 'notonroster') { showCodeRefused(); return; }
+        if (!r || !r.ok) { claimProblem(r); return; }
         if (r && r.sequence) S.sequence = r.sequence;
         if (r && r.buttonOrder) S.claimedButtonOrder = r.buttonOrder;
         afterClaim();
@@ -358,20 +380,40 @@
                            (RUN && RUN.assign && RUN.assign.nextEntrantOverride) || 'auto',
                            (P.ui && P.ui.buttonOrder) || 'fixed')
         .then(function (r) {
-          if (!r.ok && r.reason === 'notonroster') { showCodeRefused(); return; }
+          if (!r || !r.ok) { claimProblem(r); return; }
           if (r.sequence) S.sequence = r.sequence;
           if (r.buttonOrder) S.claimedButtonOrder = r.buttonOrder;
           afterClaim();
-        }, function () { afterClaim(); });
+        }, function (err) { entryProblem('We could not confirm your place in this class session. Please try again.'); });
     } else {
       afterClaim();
     }
   }
 
+  function claimProblem(result) {
+    if (result && result.reason === 'notonroster') { showCodeRefused(); return; }
+    entryProblem(result && result.reason === 'claimed'
+      ? 'This participant is already using another browser. Reopen that browser or ask your instructor to release the participant code.'
+      : 'We could not confirm your place in this class session. Please try again.');
+  }
+  function entryProblem(message) {
+    $('closed-title').textContent = 'Your session could not be opened';
+    $('closed-body').innerHTML = '<p class="muted">' + esc(message) + '</p>' +
+      '<button class="btn btn-green" onclick="location.reload()">Try again</button>';
+    show('s-closed');
+  }
+  function matchesPlatformProfile(saved) {
+    if (!HANDOFF || !saved || !saved.platform || !saved.platform.studentId) return true;
+    var norm = function (v) { return String(v || '').trim().toLowerCase(); };
+    return norm(saved.platform.studentId) === norm(HANDOFF.profile.studentId) && norm(saved.platform.email) === norm(HANDOFF.profile.email);
+  }
   function readLocalState(code) {
     var saved = null;
-    try { saved = JSON.parse(localStorage.getItem('searchv2:v3:state:' + code)); } catch (e) {}
-    return saved && typeof saved === 'object' ? saved : null;
+    try {
+      saved = JSON.parse(localStorage.getItem(stateKey(code)) || localStorage.getItem('searchv2:v3:state:' + code) || 'null');
+    } catch (e) {}
+    if (saved && sameRun(saved) && !matchesPlatformProfile(saved)) throw new Error('Saved progress for this participant code belongs to a different registration. Ask your instructor to check the participant record.');
+    return saved && typeof saved === 'object' && sameRun(saved) ? saved : null;
   }
 
   // Take a saved snapshot as the session state and fill in everything the rest
@@ -387,8 +429,9 @@
     // which skipped the roster claim below (so no round could ever start) and
     // stamped run_id:null on every client row (so the export dropped them all).
     S.runId = (RUN && RUN.id) || (PUB && PUB.id) || S.runId || null;
-    S.runCode = (RUN && RUN.code) || (pr.code || '').toUpperCase() || S.runCode || null;
-    S.pid = pr.PROLIFIC_PID || (HANDOFF && HANDOFF.profile && HANDOFF.profile.studentId) || S.pid || code;
+    S.runCode = (RUN && RUN.code) || (HANDOFF && HANDOFF.session) || (pr.code || '').toUpperCase() || S.runCode || null;
+    S.pid = (HANDOFF && HANDOFF.profile && HANDOFF.profile.studentId) || pr.PROLIFIC_PID || S.pid || code;
+    if (!S.platform && HANDOFF) S.platform = snapshotPlatform(HANDOFF);
     S.study = pr.STUDY_ID || S.study || null;
     S.platformSession = (HANDOFF && HANDOFF.session) || pr.SESSION_ID || S.platformSession || null;
     if (S.startedAt == null) S.startedAt = Date.now();
@@ -461,7 +504,11 @@
       var remote = null;
       if (doc && doc.state_json) { try { remote = JSON.parse(doc.state_json); } catch (e) {} }
       if (remote && !remote.code) remote.code = code;
-      if (!remote) return finish(local, 'local');
+      if (!remote || !sameRun(remote)) return finish(local, 'local');
+      if (!remote.platform && doc.platform) remote.platform = doc.platform;
+      if (!matchesPlatformProfile(remote)) {
+        settled = true; entryProblem('Saved progress for this participant code belongs to a different registration. Ask your instructor to check the participant record.'); return;
+      }
       finish.apply(null, furtherAlong(local, remote) === 'a' ? [local, 'local'] : [remote, 'cloud']);
     }, function () { finish(local, 'local'); });
   }
@@ -556,7 +603,7 @@
         info: JSON.stringify({
           sequence: S.sequence, buttonOrder: S.buttonOrder, shuffleSeed: S.shuffleSeed,
           roundOrder: (S.roundOrder || []).map(function (b) { return b.block + ':' + b.specIds.join(','); }).join(' | '),
-          platform: HANDOFF ? { sim: HANDOFF.sim, session: HANDOFF.session } : null,
+          platform: S.platform || null,
           runCode: S.runCode
         })
       });
@@ -585,7 +632,20 @@
 
   function startEventSync() {
     if (PREVIEW || !(window.SVFirebase && SVFirebase.isConfigured())) return;
-    var key = 'searchv2:v3:synced:' + S.code;
+    var key = 'searchv2:v4:synced:' + encodeURIComponent(runScope()) + ':' + encodeURIComponent(S.code);
+    // The former watermark and log were keyed by student only. Translate its
+    // acknowledged prefix onto this run's filtered legacy log before replay.
+    try {
+      if (localStorage.getItem(key) == null) {
+        var legacyMark = Number(localStorage.getItem('searchv2:v3:synced:' + S.code) || -1);
+        var legacy = JSON.parse(localStorage.getItem('searchv2:log:' + S.code) || '[]');
+        var same = function (e) { return S.runId ? e.run_id === S.runId : !e.run_id && (e.sessionCode || null) === (S.runCode || null); };
+        var relevant = legacy.filter(same), current = L.getEvents();
+        if (relevant.length && relevant.length === current.length && relevant.every(function (e, i) { return e.seq === current[i].seq && e.t === current[i].t; })) {
+          localStorage.setItem(key, String(legacy.slice(0, legacyMark + 1).filter(same).length - 1));
+        }
+      }
+    } catch (e) {}
     // The watermark is CONTIGUOUS, not a maximum. Rows are written concurrently,
     // so a row that fails while a later one succeeds used to be jumped over and
     // never retried — the backfill on the next load starts at watermark+1. Acked
@@ -600,7 +660,7 @@
       try { localStorage.setItem(key, String(cur)); } catch (e) {}
     }
     function send(ev, seq) {
-      return SVFirebase.writeEvent(ev, seq).then(function (okWrite) {
+      return SVFirebase.writeEvent(ev, Number.isFinite(ev.seq) ? ev.seq : seq).then(function (okWrite) {
         if (okWrite) mark(seq); else failed[seq] = ev;
       }, function () { failed[seq] = ev; });
     }
@@ -737,9 +797,10 @@
   // through without a screen. A standalone participant answers here.
   function platformBackground() {
     var out = {};
-    if (!HANDOFF || !HANDOFF.profile) return out;
-    CT.PLATFORM_BACKGROUND.forEach(function (k) {
-      if (HANDOFF.profile[k]) out[k] = String(HANDOFF.profile[k]);
+    var profile = S && S.platform;
+    if (!profile) return out;
+    PROFILE_FIELDS.forEach(function (k) {
+      if (profile[k] != null && profile[k] !== '') out[k] = String(profile[k]);
     });
     return out;
   }
@@ -2383,7 +2444,7 @@
       phase: S.phase,
       round_index: (currentRound() || {}).round_index || null,
       understood_frontier: !!(S.quiz[CT.UNDERSTOOD_FRONTIER_QID] && S.quiz[CT.UNDERSTOOD_FRONTIER_QID].firstCorrect),
-      platform: HANDOFF ? { sim: HANDOFF.sim, session: HANDOFF.session || null } : null,
+      platform: S.platform || null,
       updatedAt: Date.now()
     };
   }

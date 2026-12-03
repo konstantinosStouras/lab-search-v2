@@ -215,6 +215,7 @@
     if (hit) return { type: hit[0], text: hit[1] };
     // Survey and comprehension columns are generated from content.js, so they
     // are described generically rather than one by one.
+    if (/^platform_/.test(col)) return { type: 'text', text: 'Complete Simulation Platform registration snapshot: ' + col.replace(/^platform_/, '') + '. Saved with this participant and session.' };
     if (/^reg_platform_/.test(col) || /^survey_platform_/.test(col)) return { type: 'text', text: 'Answered on the Simulation Platform and carried across, not asked again here.' };
     if (/^reg_/.test(col)) return { type: 'text', text: 'Registration answer (background, asked before the study): ' + col.replace(/^reg_/, '') + '. Optional — blank means they skipped it.' };
     if (/^survey_/.test(col)) return { type: 'text', text: 'Exit-survey answer: ' + col.replace(/^survey_/, '') + '.' };

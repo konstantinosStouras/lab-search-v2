@@ -52,7 +52,7 @@ window.SVFirebase = (function () {
   var VER = window.FIREBASE_SDK_VERSION || '10.12.2';
   var configured = !!(cfg.apiKey && cfg.apiKey.indexOf('PASTE_') !== 0 && cfg.projectId && cfg.projectId.indexOf('PASTE_') !== 0);
 
-  var sdk = null, app = null, auth = null, db = null, fns = null, ready = null;
+  var sdk = null, app = null, auth = null, db = null, fns = null, ready = null, authReady = null, signingIn = null;
 
   function isConfigured() { return configured; }
   function paths() { return C; }
@@ -71,9 +71,20 @@ window.SVFirebase = (function () {
   function init() {
     if (!configured) return Promise.reject(new Error('firebase not configured'));
     if (ready) return ready;
-    ready = loadSdk().then(function (s) {
-      app = s.app.initializeApp(cfg);
+    ready = loadSdk().then(async function (s) {
+      var h = typeof window.simpReadHandoff === 'function' ? window.simpReadHandoff('search-v2') : null;
+      var appName;
+      if (h && h.profile) {
+        var identity = JSON.stringify([h.profile.email, h.profile.studentId, h.session || '']
+          .map(function (v) { return String(v || '').trim().toLowerCase(); }));
+        var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+        appName = 'platform-' + Array.from(new Uint8Array(digest), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      }
+      app = appName ? s.app.initializeApp(cfg, appName) : s.app.initializeApp(cfg);
       auth = s.auth.getAuth(app);
+      authReady = new Promise(function (resolve) {
+        var off = s.auth.onAuthStateChanged(auth, function () { off(); resolve(); });
+      });
       db = s.fs.getFirestore(app);
       fns = s.fn.getFunctions(app, window.FIREBASE_REGION || 'us-central1');
       // Emulator hosts, when tools/emulator-test.mjs sets them. Never set in
@@ -94,8 +105,13 @@ window.SVFirebase = (function () {
   // an unconditional signInAnonymously there would bounce the admin to the login
   // screen. Participants have no session, so they get an anonymous one.
   function ensureAuth() {
-    if (auth.currentUser) return Promise.resolve(auth.currentUser);
-    return sdk.auth.signInAnonymously(auth);
+    return authReady.then(function () {
+      if (auth.currentUser) return auth.currentUser;
+      if (!signingIn) signingIn = sdk.auth.signInAnonymously(auth).then(function (r) {
+        signingIn = null; return r.user;
+      }, function (e) { signingIn = null; throw e; });
+      return signingIn;
+    });
   }
   function signInAnon() { return init().then(ensureAuth); }
   function uid() { return (auth && auth.currentUser) ? auth.currentUser.uid : null; }
@@ -178,33 +194,32 @@ window.SVFirebase = (function () {
     return init().then(ensureAuth).then(function () {
       var me = uid();
       var ref = sdk.fs.doc(db, C.roster, id);
-      return sdk.fs.getDoc(ref).then(function (snap) {
+      return sdk.fs.runTransaction(db, function (tx) { return tx.get(ref).then(function (snap) {
         if (snap.exists()) {
           var d = snap.data() || {};
           if (d.claimedByUid && d.claimedByUid !== me) {
-            // Same code from a different browser. Under `allowResume` this is the
-            // ordinary "they switched machine" case, so re-bind rather than lock
-            // the participant out of their own session.
-            return sdk.fs.setDoc(ref, { claimedByUid: me, rebindAt: Date.now() }, { merge: true })
-              .then(function () { return { ok: true, code: code, sequence: d.sequence, buttonOrder: d.buttonOrder || null, resumed: true }; })
-              .catch(function () { return { ok: false, reason: 'claimed' }; });
+            // A known student ID is not proof of ownership. Only the original
+            // browser or an explicit instructor release can resume this record.
+            return { ok: false, reason: 'claimed' };
           }
           if (!d.claimedByUid) {
-            return sdk.fs.setDoc(ref, { claimedByUid: me, claimedAt: Date.now(), status: 'started' }, { merge: true })
-              .then(function () { return { ok: true, code: code, sequence: d.sequence, buttonOrder: d.buttonOrder || null, resumed: false }; });
+            tx.set(ref, { claimedByUid: me, claimedAt: Date.now(), status: 'started' }, { merge: true });
+            return { ok: true, code: code, sequence: d.sequence, buttonOrder: d.buttonOrder || null, resumed: false };
           }
           return { ok: true, code: code, sequence: d.sequence, buttonOrder: d.buttonOrder || null, resumed: true };
         }
         if (mode === 'roster') return { ok: false, reason: 'notonroster' };
-        return assignCell(runId, override, buttonOrderMode).then(function (cell) {
-          return sdk.fs.setDoc(ref, {
+        var countRef = sdk.fs.doc(db, C.runCounts, runId);
+        return tx.get(countRef).then(function (countSnap) {
+          var cell = window.SVSpecs.nextCell(countSnap.exists() ? countSnap.data() : { nA: 0, nB: 0 }, override, buttonOrderMode);
+          tx.set(countRef, cell.counts, { merge: true });
+          tx.set(ref, {
             runId: runId, code: code, sequence: cell.sequence, buttonOrder: cell.buttonOrder,
             status: 'started', claimedByUid: me, claimedAt: Date.now(), autoEnrolled: true
-          }, { merge: true }).then(function () {
-            return { ok: true, code: code, sequence: cell.sequence, buttonOrder: cell.buttonOrder, resumed: false };
           });
+          return { ok: true, code: code, sequence: cell.sequence, buttonOrder: cell.buttonOrder, resumed: false };
         });
-      });
+      }); });
     }).catch(function (e) { return { ok: false, reason: 'error', detail: String(e && e.message || e) }; });
   }
 
@@ -240,7 +255,7 @@ window.SVFirebase = (function () {
       // The owner's uid travels ON the record: the Rule that lets a participant
       // read back their own session record is `resource.data.uid == request.auth.uid`,
       // and without this field that read could never succeed.
-      var withUid = Object.assign({ uid: uid() }, obj);
+      var withUid = Object.assign({}, obj, { uid: uid() });
       return sdk.fs.setDoc(participantRef(runId, code), withUid, { merge: true });
     }).then(function () { return true; }).catch(function () { return false; });
   }
@@ -287,18 +302,25 @@ window.SVFirebase = (function () {
     // received nothing and the sync watermark recorded it all as written.
     return init().then(ensureAuth).then(function () {
       var who = ev.participant_code || ev.session || 'anon';
-      var id = String(who).replace(/[^\w-]/g, '_') + '__' + String(seq).padStart(6, '0');
+      var id = 'v2__' + encodeURIComponent(JSON.stringify([ev.run_id || ev.sessionCode || 'standalone', who])) + '__' + String(seq).padStart(6, '0');
       var ref = sdk.fs.doc(db, C.events, id);
-      return sdk.fs.setDoc(ref, ev).then(function () { return true; }, function (e) {
-        var code = String((e && (e.code || e.message)) || '');
-        if (!/permission-denied|PERMISSION_DENIED/.test(code)) throw e;
-        // The log is append-only: a refused UPDATE means the row is already
-        // there, which is success. A refused CREATE means it is not, which is
-        // failure. Only the document itself can tell the two apart — and
-        // treating every denial as success is what made the loss above silent.
-        return sdk.fs.getDoc(ref).then(function (snap) { return snap.exists(); }, function () { return false; });
-      });
+      var row = Object.assign({}, ev, { ownerUid: uid(), seq: seq });
+      return sdk.fs.runTransaction(db, function (tx) { return tx.get(ref).then(function (snap) {
+        if (snap.exists()) {
+          var stored = snap.data();
+          if (!sameEvent(stored, row)) throw new Error('Conflicting event identity or content');
+          return true;
+        }
+        tx.set(ref, row); return true;
+      }); }).then(function () { return true; });
     }).catch(function () { return false; });
+  }
+
+  function sameEvent(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    var keys = Object.keys(a).sort(), other = Object.keys(b).sort();
+    return keys.length === other.length && keys.every(function (k, i) { return k === other[i] && sameEvent(a[k], b[k]); });
   }
 
   // ---- admin --------------------------------------------------------------
@@ -361,6 +383,21 @@ window.SVFirebase = (function () {
       return sdk.fs.setDoc(sdk.fs.doc(db, C.roster, runId + '__' + code),
         { runId: runId, code: code, sequence: sequence, buttonOrder: buttonOrder || null,
           status: 'unused', claimedByUid: null }, { merge: true });
+    });
+  }
+  // Instructor-authorized device transfer. Preserve assignment and all data;
+  // the next claimant can resume only after this explicit release.
+  function releaseParticipantDevice(runId, code) {
+    if (!configured || !runId || !code) return Promise.reject(new Error('Choose a participant first.'));
+    var id = runId + '__' + String(code).trim().toUpperCase();
+    return init().then(function () {
+      var ref = sdk.fs.doc(db, C.roster, id);
+      return sdk.fs.runTransaction(db, function (tx) {
+        return tx.get(ref).then(function (snap) {
+          if (!snap.exists()) throw new Error('The participant entry no longer exists.');
+          tx.update(ref, { claimedByUid: null, deviceReleasedAt: Date.now() });
+        });
+      });
     });
   }
   function deleteRosterCode(runId, code) {
@@ -489,7 +526,7 @@ window.SVFirebase = (function () {
     writeEvent: writeEvent,
     adminSignIn: adminSignIn, adminSignOut: adminSignOut, onAuth: onAuth,
     listRuns: listRuns, createRun: createRun, updateRun: updateRun, deleteRun: deleteRun, codeExists: codeExists,
-    listRoster: listRoster, putRosterCode: putRosterCode, deleteRosterCode: deleteRosterCode,
+    listRoster: listRoster, putRosterCode: putRosterCode, releaseParticipantDevice: releaseParticipantDevice, deleteRosterCode: deleteRosterCode,
     listParticipants: listParticipants, watchParticipants: watchParticipants,
     fetchEvents: fetchEvents, deleteParticipantData: deleteParticipantData, deleteRunData: deleteRunData,
     audit: audit, listAudit: listAudit,

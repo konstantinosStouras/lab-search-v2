@@ -615,3 +615,16 @@ them: the benchmark `g/4t` for BALANCED and GAP (1.67 and 7.2 against 1.57 and
 3.92 from the stated seed positions; FRONTIER's 0.06 reproduces exactly). The
 ordering and the side of 1 each shape falls on — which is what the design rests
 on — are intact, and that is what the tests pin.
+
+
+## Complete platform registration and secure device recovery (December 2026)
+
+A platform launch saves the complete registration snapshot (all twelve profile fields and registration/update timestamps) under the participant's `platform` field. The same snapshot accompanies session-start and session-end events and the Participants export. The study's shorter registration form does not discard fields. Profile data, decisions, scores and completion remain matched by the simulation run and participant code.
+
+Launches use an individual `simpLaunch` token. Browser progress, event logs, event IDs and upload cursors are separated by run, so playing another class session does not resume or overwrite the earlier one. Conflicting saved registration identities are refused rather than combined.
+
+A returning participant on the original browser resumes automatically. Knowing a student ID alone no longer permits another browser to claim their private record. For a device change in an open session, first close the old study tab; then the instructor opens **Participants → Release device** on that participant's row and confirms. The participant can launch again from the platform on the new device. Release keeps their registration, assignment, scores and saved progress, and removes the old browser's access to the participant record. The registration email and student ID must still match.
+
+Validation: `node tools/profile-integration-guard.mjs` plays all 28 rounds in Chromium with fixture persistence, checks full profiles and 500 exported participants; `node tools/device-release-ui-guard.mjs` exercises the release confirmation; `node tools/functions-isolation-guard.cjs` exercises the actual callable handlers against a transactional store. `tools/profile-rules-guard.cjs` requires Auth and Firestore emulators plus Firebase JS/Admin SDK dependencies and verifies real rules, concurrent claims and device transfer.
+
+Deploy only the named Search functions when making this release: `--only functions:claimCode,functions:startRound,functions:act,functions:nominate,functions:debriefRound --project search-with-ai-456d7`. This preserves unrelated functions in the project.
