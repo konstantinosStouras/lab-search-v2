@@ -24,7 +24,7 @@ const base='https://www.stouras.com';
 const {chromium}=await import(process.env.PW?pathToFileURL(process.env.PW):'playwright');
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined),headless:true});
 const output=resolve(process.env.LIVE_SEARCH_OUTPUT||'.integration-work/live-checks');await mkdir(output,{recursive:true});
-const receipt={tag,profile,startedAt:new Date().toISOString(),manifest,checks:[]};
+const receipt={tag,profile,startedAt:new Date().toISOString(),manifest,mode:process.env.STAGED_SEARCH==='1'?'Live backends with test-only local browser asset overrides':'Unmodified production site',checks:[]};
 let context; const contexts=[]; const appRoot=resolve(import.meta.dirname,'..');
 async function setupContext(){const c=await browser.newContext({viewport:{width:1440,height:1000},...(contexts.length===0&&process.env.RESUME_BROWSER?{storageState:process.env.RESUME_BROWSER}:{})});contexts.push(c);c.on('response',async r=>{if(r.url().includes('identitytoolkit.googleapis.com')&&r.request().method()==='POST'){try{const j=await r.json();if(j.localId){receipt.authUids ||= {};const project=r.url().includes('AIzaSyDAg')?'simulation-platform-233cf':'search-with-ai-456d7';(receipt.authUids[project] ||= []);if(!receipt.authUids[project].includes(j.localId))receipt.authUids[project].push(j.localId);}}catch{}}});if(process.env.STAGED_SEARCH==='1')await c.route('https://www.stouras.com/lab/search-v2/**',async route=>{const u=new URL(route.request().url()),name=u.pathname.slice('/lab/search-v2/'.length)||'index.html';if(['index.html','svfirebase.js','app.js','backend.js','logger.js'].includes(name)){await route.fulfill({status:200,contentType:name.endsWith('.js')?'text/javascript':'text/html',body:await readFile(resolve(appRoot,name),'utf8')});}else await route.continue();});return c;}
 function check(value,message){assert.ok(value,message);receipt.checks.push(message);}
@@ -57,7 +57,7 @@ try{
   if(await page.locator('#s-consent.active').count()){await page.locator('#consent-box').check();await page.locator('#btn-consent').click();}
   await page.waitForSelector('#s-instructions.active');
   check(await page.locator('#s-registration.active').count()===0,'Search does not repeat registration');
-  await waitForBackend(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.state_json;},tag);
+  await waitForBackend(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.state_json&&JSON.parse(p.state_json).startLogged===true;},tag);
   const before=await page.evaluate(()=>SVApp.state());
   receipt.firstUid=await page.evaluate(()=>SVFirebase.uid());
   await context.close(); context=await setupContext(); platform=await context.newPage();
