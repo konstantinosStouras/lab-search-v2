@@ -69,7 +69,12 @@ try{
   check(before.sequence===restored.sequence,'sequence preserved across fresh-browser login');
   receipt.platformAuthUid2=await platform.evaluate(async()=>{const {getApp}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');const {getAuth}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js');return getAuth(getApp('simp')).currentUser.uid;});
   check(receipt.platformAuthUid2!==receipt.platformUid,'fresh browser has different platform Auth UID');
-  let reloaded=false;
+  const denied=await page.evaluate(async tag=>{const {getApp}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');const {getAuth}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js');const token=await getAuth(getApp('simp')).currentUser.getIdToken();const codes=[];for(const data of [{platformToken:token,runId:tag,code:'OTHER'},{platformToken:'invalid',runId:tag,code:tag}]){try{await SVFirebase.callable('resumePlatformParticipant',data);codes.push('ALLOWED');}catch(e){codes.push(e.code);}}return codes;},tag);
+  check(denied[0]==='functions/permission-denied'&&denied[1]==='functions/unauthenticated','live callable denies wrong student code and invalid platform token');
+  async function freshBrowser(screen){
+    await context.close();context=await setupContext();platform=await context.newPage();await platform.goto(base+'/simulation/');await platform.locator('#btn-go-login').click();await platform.locator('#l-sid').fill(profile.studentId);await platform.locator('#l-email').fill(profile.email);await platform.locator('#btn-login').click();await platform.waitForFunction(()=>!document.getElementById('s-sims').hidden,null,{timeout:60000});const url=await platform.evaluate(tag=>SimPlatform.launch('search-v2',tag),tag);page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(new URL(url,base).href);await page.waitForSelector(screen,{timeout:60000});check(await page.evaluate(()=>SVFirebase.uid())===receipt.firstUid,'additional fresh browser retains durable Search identity');
+  }
+  let reloaded=false,scoredSwap=false;
   for(let guard=0;guard<180;guard++){
     const screen=await page.evaluate(()=>document.querySelector('.screen.active')?.id);
     if(screen==='s-survey')break;
@@ -82,6 +87,9 @@ try{
     }
     if(screen==='s-blockintro'){await page.locator('#btn-bi').click();continue;}
     if(screen==='s-interstitial'){
+      const state=await page.evaluate(()=>SVApp.state());
+      if(!scoredSwap&&state.results.length>=3){scoredSwap=true;await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.rounds_done>=3;},tag,{timeout:60000});await freshBrowser('#s-interstitial.active');const resumed=await page.evaluate(()=>SVApp.state());assert.deepEqual(resumed.results,state.results);check(resumed.totalScore===state.totalScore&&resumed.roundPtr===state.roundPtr,'fresh browser preserves completed scored round results, total and exact progress');}
+
       if(!reloaded){reloaded=true;await page.reload();await page.waitForSelector('#s-interstitial.active',{timeout:60000});check(true,'live progress resumes after reload');}
       await page.locator('#btn-continue').click();continue;
     }
@@ -125,6 +133,8 @@ try{
     const {runIdeaSmoke}=await import(pathToFileURL(modulePath));
     receipt.idea=await runIdeaSmoke({context,platform,launchProfile:receipt.launchProfile,platformUid:receipt.platformUid,sessionId:process.env.LIVE_IDEA_SESSION,output});
   }
+  await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&JSON.parse(p.state_json||'{}').phase==='done';},tag,{timeout:60000});
+  await freshBrowser('#s-done.active');const final=await page.evaluate(()=>SVApp.state());check(final.completed&&final.results.length===28&&final.totalScore===receipt.participant.total_score,'completed results survive another entirely fresh browser');
   receipt.passed=true;receipt.finishedAt=new Date().toISOString();
   console.log('LIVE PLATFORM SMOKE PASSED: '+receipt.checks.length+' checks; 28 rounds; synthetic tag '+tag);
 }catch(error){receipt.error=String(error.stack||error);throw error;}
