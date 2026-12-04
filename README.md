@@ -628,3 +628,35 @@ A returning participant on the original browser resumes automatically. Knowing a
 Validation: `node tools/profile-integration-guard.mjs` plays all 28 rounds in Chromium with fixture persistence, checks full profiles and 500 exported participants; `node tools/device-release-ui-guard.mjs` exercises the release confirmation; `node tools/functions-isolation-guard.cjs` exercises the actual callable handlers against a transactional store. `tools/profile-rules-guard.cjs` requires Auth and Firestore emulators plus Firebase JS/Admin SDK dependencies and verifies real rules, concurrent claims and device transfer.
 
 Deploy only the named Search functions when making this release: `--only functions:claimCode,functions:startRound,functions:act,functions:nominate,functions:debriefRound --project search-with-ai-456d7`. This preserves unrelated functions in the project.
+# Platform resume (December 2026)
+
+Students reopening Search through the Simulation Platform automatically resume
+their existing participant, including on a fresh browser after signing into the
+platform. Search exchanges the current platform Firebase ID token with
+`resumePlatformParticipant`; it never accepts a student ID or an editable launch
+profile as authorization. The callable verifies the platform token, reads that
+login's canonical registration and current instructor approval through the
+platform's own Firestore rules, and issues a Search-only custom token for a
+stable identity scoped to that registration, run and participant code.
+
+The first verified resume attaches the existing roster entry without changing
+its sequence, participant snapshot, rounds or historical events. A private
+binding prevents a different platform registration from acquiring the same
+participant. Historical events remain immutable; their current authorized
+participant can acknowledge identical retries after an identity migration.
+Standalone visits retain the original device-claim restrictions and instructor
+release workflow. A failed platform verification or progress fetch blocks entry
+with retry instructions rather than starting an empty replacement session.
+Platform progress saves use a version check: a stale tab cannot overwrite a
+newer saved state. Reload that tab to pick up the latest work.
+
+Deploy `resumePlatformParticipant` before publishing the browser files. The
+callable permits public HTTP invocation and verifies the platform ID token in
+its handler. Its runtime service account needs permission to sign its own
+Firebase custom tokens (`roles/iam.serviceAccountTokenCreator` on that service
+account). No platform-project IAM grant is needed: platform document reads use
+the student's ID token and remain subject to the platform's Firestore rules.
+
+Run `node tools/platform-resume-guard.cjs`,
+`node tools/functions-isolation-guard.cjs`, the existing full-profile browser
+guard and the real Firebase `tools/profile-rules-guard.cjs` for regression checks.

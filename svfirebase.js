@@ -115,6 +115,25 @@ window.SVFirebase = (function () {
   }
   function signInAnon() { return init().then(ensureAuth); }
   function uid() { return (auth && auth.currentUser) ? auth.currentUser.uid : null; }
+  var platformResume = null;
+  function preparePlatformResume(runId, code) {
+    var h = typeof window.simpReadHandoff === 'function' ? window.simpReadHandoff('search-v2') : null;
+    if (!h) return Promise.resolve();
+    if (platformResume) return platformResume;
+    platformResume = init().then(async function () {
+      await import('/simulation/firebase-config.js');
+      var config = window.SIMP_FIREBASE_CONFIG;
+      if (!config || config.projectId !== 'simulation-platform-233cf') throw new Error('Reopen Search from the Simulation Platform.');
+      var platformApp = sdk.app.getApps().find(function (a) { return a.name === 'simp'; }) || sdk.app.initializeApp(config, 'simp');
+      var platformAuth = sdk.auth.getAuth(platformApp);
+      await platformAuth.authStateReady();
+      if (!platformAuth.currentUser) throw new Error('Sign into the Simulation Platform again, then reopen Search.');
+      var token = await platformAuth.currentUser.getIdToken();
+      var response = await sdk.fn.httpsCallable(fns, 'resumePlatformParticipant')({platformToken: token, runId: runId, code: String(code).toUpperCase()});
+      await sdk.auth.signInWithCustomToken(auth, response.data.customToken);
+    }).catch(function (error) { platformResume = null; throw error; });
+    return platformResume;
+  }
 
   function withTimeout(p, ms, fallback) {
     return Promise.race([p, new Promise(function (r) { setTimeout(function () { r(fallback); }, ms || 6000); })]);
@@ -191,7 +210,7 @@ window.SVFirebase = (function () {
     code = String(code || '').trim().toUpperCase();
     if (!runId || !code) return Promise.resolve({ ok: false, reason: 'nocode' });
     var id = runId + '__' + code;
-    return init().then(ensureAuth).then(function () {
+    return preparePlatformResume(runId, code).then(function () { return init(); }).then(ensureAuth).then(function () {
       var me = uid();
       var ref = sdk.fs.doc(db, C.roster, id);
       return sdk.fs.runTransaction(db, function (tx) { return tx.get(ref).then(function (snap) {
@@ -249,6 +268,7 @@ window.SVFirebase = (function () {
 
   // ---- participant record (§16.1) -----------------------------------------
   function participantRef(runId, code) { return sdk.fs.doc(db, C.participants, runId + '__' + String(code).toUpperCase()); }
+  var participantVersions = Object.create(null);
   function saveParticipant(runId, code, obj) {
     if (!configured) return Promise.resolve(false);
     return init().then(ensureAuth).then(function () {
@@ -256,6 +276,18 @@ window.SVFirebase = (function () {
       // read back their own session record is `resource.data.uid == request.auth.uid`,
       // and without this field that read could never succeed.
       var withUid = Object.assign({}, obj, { uid: uid() });
+      var platform = typeof window.simpReadHandoff === 'function' && window.simpReadHandoff('search-v2');
+      if (platform) {
+        var key = runId + '__' + String(code).toUpperCase(), expected = participantVersions[key] || 0;
+        return sdk.fs.runTransaction(db, function (tx) {
+          var ref = participantRef(runId, code);
+          return tx.get(ref).then(function (snap) {
+            var actual = snap.exists() ? (snap.data().platformRevision || 0) : 0;
+            if (actual !== expected) throw new Error('Search is open in another tab. Reload to continue from the latest saved progress.');
+            tx.set(ref, Object.assign({}, withUid, {platformRevision: actual + 1}), {merge: true});
+          });
+        }).then(function () { participantVersions[key] = expected + 1; });
+      }
       return sdk.fs.setDoc(participantRef(runId, code), withUid, { merge: true });
     }).then(function () { return true; }).catch(function () { return false; });
   }
@@ -279,9 +311,19 @@ window.SVFirebase = (function () {
   function getParticipant(runId, code) {
     if (!configured) return Promise.resolve(null);
     return init().then(ensureAuth)
-      .then(function () { return sdk.fs.getDoc(participantRef(runId, code)); })
-      .then(function (s) { return s.exists() ? s.data() : null; })
-      .catch(function () { return null; });
+      .then(function () {
+        var platform = typeof window.simpReadHandoff === 'function' && window.simpReadHandoff('search-v2');
+        return (platform ? sdk.fs.getDocFromServer : sdk.fs.getDoc)(participantRef(runId, code));
+      })
+      .then(function (s) {
+        var data = s.exists() ? s.data() : null;
+        participantVersions[runId + '__' + String(code).toUpperCase()] = data ? (data.platformRevision || 0) : 0;
+        return data;
+      })
+      .catch(function (error) {
+        if (typeof window.simpReadHandoff === 'function' && window.simpReadHandoff('search-v2')) throw error;
+        return null;
+      });
   }
 
   // ---- the event log ------------------------------------------------------
@@ -303,12 +345,19 @@ window.SVFirebase = (function () {
     return init().then(ensureAuth).then(function () {
       var who = ev.participant_code || ev.session || 'anon';
       var id = 'v2__' + encodeURIComponent(JSON.stringify([ev.run_id || ev.sessionCode || 'standalone', who])) + '__' + String(seq).padStart(6, '0');
+      var legacyId = id;
+      var platform = typeof window.simpReadHandoff === 'function' && window.simpReadHandoff('search-v2');
+      if (platform && ev.event_id) id = 'v3__' + encodeURIComponent(JSON.stringify([ev.run_id || ev.sessionCode || 'standalone', who])) + '__' + encodeURIComponent(ev.event_id);
       var ref = sdk.fs.doc(db, C.events, id);
       var row = Object.assign({}, ev, { ownerUid: uid(), seq: seq });
-      return sdk.fs.runTransaction(db, function (tx) { return tx.get(ref).then(function (snap) {
+      return sdk.fs.runTransaction(db, function (tx) { return Promise.all([tx.get(ref),id !== legacyId ? tx.get(sdk.fs.doc(db,C.events,legacyId)) : null]).then(function (snaps) {
+        var snap=snaps[0],legacy=snaps[1];
+        if (legacy && legacy.exists() && sameEvent(Object.assign({},legacy.data(),{ownerUid:row.ownerUid}),row)) return true;
         if (snap.exists()) {
           var stored = snap.data();
-          if (!sameEvent(stored, row)) throw new Error('Conflicting event identity or content');
+          // A verified platform resume changes only the authenticated device identity.
+          var comparable = Object.assign({}, stored, { ownerUid: row.ownerUid });
+          if (!sameEvent(comparable, row)) throw new Error('Conflicting event identity or content');
           return true;
         }
         tx.set(ref, row); return true;
@@ -520,7 +569,7 @@ window.SVFirebase = (function () {
     getRunByCode: getRunByCode, getRun: getRun,
     getRunPublic: getRunPublic, getRunPublicByCode: getRunPublicByCode,
     putRunPublic: putRunPublic, callable: callable,
-    claimCode: claimCode, assignCell: assignCell,
+    claimCode: claimCode, assignCell: assignCell, preparePlatformResume: preparePlatformResume,
     saveParticipant: saveParticipant, getParticipant: getParticipant,
     markRosterCompleted: markRosterCompleted,
     writeEvent: writeEvent,

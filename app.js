@@ -182,7 +182,9 @@
       // of the whole state in the event log would be both huge and redundant.
       var rec = sessionRecord(), blob = stateBlob();
       if (blob) rec.state_json = blob;
-      SVFirebase.saveParticipant(S.runId, S.code, rec);
+      SVFirebase.saveParticipant(S.runId, S.code, rec).then(function (saved) {
+        if (!saved && HANDOFF) entryProblem('Your latest progress could not be saved. Check your connection, close other Search tabs, and reload to continue from your saved work. A local copy has been kept in this browser.');
+      });
     }, 1500);
   }
 
@@ -392,6 +394,7 @@
 
   function claimProblem(result) {
     if (result && result.reason === 'notonroster') { showCodeRefused(); return; }
+    if (HANDOFF && result && result.reason === 'error') { entryProblem('Your platform login could not be verified. Return to the Simulation Platform, sign in again, and reopen Search. Your saved progress has been kept.'); return; }
     entryProblem(result && result.reason === 'claimed'
       ? 'This participant is already using another browser. Reopen that browser or ask your instructor to release the participant code.'
       : 'We could not confirm your place in this class session. Please try again.');
@@ -499,7 +502,10 @@
     show('s-loading');
     // A slow or unreachable network must never strand a returning participant on
     // a spinner: past this, they continue from whatever this browser holds.
-    setTimeout(function () { finish(local, 'local'); }, CFG.RESUME_FETCH_MS);
+    setTimeout(function () {
+      if (HANDOFF && !settled) { settled = true; entryProblem('Your saved progress could not be loaded. Check your connection and reopen Search from the platform. Your saved work has been kept.'); return; }
+      finish(local, 'local');
+    }, CFG.RESUME_FETCH_MS);
     SVFirebase.getParticipant(S.runId, code).then(function (doc) {
       var remote = null;
       if (doc && doc.state_json) { try { remote = JSON.parse(doc.state_json); } catch (e) {} }
@@ -510,7 +516,10 @@
         settled = true; entryProblem('Saved progress for this participant code belongs to a different registration. Ask your instructor to check the participant record.'); return;
       }
       finish.apply(null, furtherAlong(local, remote) === 'a' ? [local, 'local'] : [remote, 'cloud']);
-    }, function () { finish(local, 'local'); });
+    }, function () {
+      if (HANDOFF) { settled = true; entryProblem('Your saved progress could not be loaded. Check your connection and try again. Your saved work has been kept.'); return; }
+      finish(local, 'local');
+    });
   }
 
   // One return = one resumption. The gap since they were last seen is the raw

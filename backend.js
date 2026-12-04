@@ -188,7 +188,7 @@ window.SVBackend = (function () {
       },
 
       claimCode: function (code) {
-        return call('claimCode', { code: code }).then(function (r) {
+        return SVFirebase.preparePlatformResume(runId, code).then(function () { return call('claimCode', { code: code }); }).then(function (r) {
           return { ok: true, sequence: r.sequence, buttonOrder: r.buttonOrder || null, resumed: !!r.resumed };
         }, function (e) {
           var msg = String((e && e.message) || e);

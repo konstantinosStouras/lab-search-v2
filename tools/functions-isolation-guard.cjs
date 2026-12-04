@@ -31,7 +31,7 @@ const db={collection:name=>({doc:id=>ref(name+'/'+id)}),runTransaction:handler=>
 class HttpsError extends Error{constructor(code,message){super(message);this.code=code;}}
 const context={console,exports:{},process:{env:{}},setTimeout:cb=>{queueMicrotask(cb);return 1;},clearTimeout:()=>{},
   require:name=>{
-    if(name==='firebase-functions/v2/https')return {onCall:fn=>fn,HttpsError};
+    if(name==='firebase-functions/v2/https')return {onCall:(options,fn)=>fn||options,HttpsError};
     if(name==='firebase-functions/v2')return {setGlobalOptions:()=>{}};
     if(name==='firebase-functions/logger')return {info:()=>{},warn:()=>{},error:()=>{}};
     if(name==='firebase-admin')return {initializeApp:()=>{},firestore:()=>db};
@@ -44,7 +44,7 @@ const req=(uid,runId,code,extra={})=>({auth:uid?{uid}:null,data:{runId,code,...e
 const denied=(promise,code='permission-denied')=>assert.rejects(promise,e=>e.code===code);
 async function seedRun(id,patch={}){docs.set('runs/'+id,{status:'open',serverMode:true,ops:{entryOpen:true,rosterMode:'open'},...patch});}
 (async()=>{
-  assert.deepEqual(Object.keys(fn).filter(k=>!k.startsWith('__')).sort(),['act','claimCode','debriefRound','nominate','startRound'],'exact deployment surface is unchanged');
+  assert.deepEqual(Object.keys(fn).filter(k=>!k.startsWith('__')).sort(),['act','claimCode','debriefRound','nominate','resumePlatformParticipant','startRound'],'exact deployment surface is unchanged');
   await seedRun('run1');await seedRun('run2');
   await denied(fn.claimCode(req(null,'run1','S')), 'unauthenticated');
   await denied(fn.claimCode(req('a','bad/run','S')), 'invalid-argument');
@@ -97,5 +97,5 @@ async function seedRun(id,patch={}){docs.set('runs/'+id,{status:'open',serverMod
   assert.equal(savedEvents.filter(v=>v.event==='round_start').length,1);
   assert.equal(savedEvents.filter(v=>v.event==='decision'&&v.action==='reveal').length,1);
   assert.equal(savedEvents.filter(v=>v.event==='round_end').length,1);
-  console.log('PASS actual callable handlers: 24 concurrent claims, owner/release isolation, closed/scheduled admission, run-scoped event IDs, full server round with idempotent reveal/stop and private debrief; exactly five deployable functions');
+  console.log('PASS actual callable handlers: 24 concurrent claims, owner/release isolation, closed/scheduled admission, run-scoped event IDs, full server round with idempotent reveal/stop and private debrief; five existing actions plus authenticated platform resume');
 })().catch(error=>{console.error(error);process.exitCode=1;});

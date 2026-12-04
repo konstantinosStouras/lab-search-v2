@@ -25,7 +25,7 @@ async function client(id) {
   new Function('window','modules',source)(window,modules);
   const api=window.SVFirebase; await api.signInAnon();
   const app=App.getApp('test-'+id), db=DB.getFirestore(app), auth=Auth.getAuth(app);
-  contexts.push({app,db,auth}); return {api,db,auth};
+  contexts.push({app,db,auth}); return {api,db,auth,window};
 }
 (async()=>{
   const load=await fetch(`http://${host}/emulator/v1/projects/${project}:securityRules`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({rules:{files:[{name:'firestore.rules',content:readFileSync(resolve(__dirname,'../firestore.rules'),'utf8')}]}})});
@@ -86,8 +86,20 @@ async function client(id) {
   await instructor.api.releaseParticipantDevice('run1','SHARED');
   assert.equal((await other.api.claimCode('run1','SHARED','open','auto','fixed')).ok,true,'instructor release allows another device');
   assert.deepEqual(await other.api.getParticipant('run1','SHARED'),beforeRelease,'device transfer preserves full profile and play data');
+  assert.equal(await other.api.writeEvent(once,7),true,'new owner can acknowledge an identical historical event without rewriting it');
+  assert.equal(await other.api.writeEvent({...once,final_score:999},7),false,'new owner cannot rewrite historical event content');
   assert.equal(await winner.api.getParticipant('run1','SHARED'),null,'previous device loses participant access');
   assert.equal(await winner.api.saveParticipant('run1','SHARED',{score:999}),false,'previous device cannot overwrite progress');
+  const first=await client('revision-a'),second=await client('revision-b');
+  const signer=Admin.initializeApp({projectId:authProject},'revision-signer');
+  await Auth.signInWithCustomToken(second.auth,await signer.auth().createCustomToken(first.auth.currentUser.uid));await signer.delete();
+  await seed('roster/run1__REV',{runId:'run1',code:'REV',claimedByUid:first.auth.currentUser.uid,sequence:'A'});
+  first.window.simpReadHandoff=second.window.simpReadHandoff=()=>({sim:'search-v2'});
+  await Promise.all([first.api.getParticipant('run1','REV'),second.api.getParticipant('run1','REV')]);
+  const writes=await Promise.all([first.api.saveParticipant('run1','REV',{score:123}),second.api.saveParticipant('run1','REV',{score:456})]);
+  assert.equal(writes.filter(Boolean).length,1,'only one browser can save the same progress revision');
+  const final=await first.api.getParticipant('run1','REV');assert.equal(final.platformRevision,1);assert.equal(final.score,writes[0]?123:456);
+  console.log('PASS platform concurrency: shared authenticated identity, one progress-revision winner, stale browser cannot overwrite saved work');
   console.log('PASS real Firebase: 16 concurrent duplicate claims, one winner/counter increment; 16 distinct full profiles; cross-user reads/writes denied; retry/collision/run isolation; closed-run and forged-server-event denial; preloaded codes; authorized device release with preserved data');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
   for(const {app,db} of contexts) { await DB.terminate(db).catch(()=>{}); await App.deleteApp(app).catch(()=>{}); }

@@ -156,6 +156,9 @@ window.Logger = (function () {
     var apply = function (src) { if (src) for (var k in src) if (FIELDS.indexOf(k) >= 0) e[k] = src[k]; };
     apply(base); apply(ctx); apply(extra);
     e.event = event; e.t = t; e.iso = isoNow(t);
+    // A fresh browser restarts its local sequence. Keep event identity unique
+    // across browsers while retaining the same ID in the persisted retry log.
+    if (!e.event_id) e.event_id = crypto.randomUUID();
     return e;
   }
 

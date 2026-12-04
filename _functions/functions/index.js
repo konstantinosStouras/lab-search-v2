@@ -47,6 +47,7 @@ const Ai = require('./engine/ai.js');
 
 admin.initializeApp();
 const db = admin.firestore();
+exports.resumePlatformParticipant = onCall({invoker: 'public'}, require('./platform-resume.js').createPlatformResume({admin,db,HttpsError}));
 
 // Cold starts cost a participant seconds in the middle of a decision, so the
 // brief asks for a warm instance during sessions. minInstances is a billed

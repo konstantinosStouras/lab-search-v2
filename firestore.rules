@@ -45,7 +45,9 @@ service cloud.firestore {
         && (request.resource.data.get('run_id', null) == null
           || claimsThisCode(request.resource.data.run_id + '__' + request.resource.data.participant_code));
       allow update: if isAdmin();
-      allow get: if isAdmin() || (isSignedIn() && (resource == null || resource.data.get('ownerUid', '') == request.auth.uid));
+      allow get: if isAdmin() || (isSignedIn() && (resource == null || resource.data.get('ownerUid', '') == request.auth.uid
+        || (resource.data.get('run_id', '') != '' && resource.data.get('participant_code', '') != ''
+          && claimsThisCode(resource.data.run_id + '__' + resource.data.participant_code))));
       allow list: if isAdmin();
       allow delete: if isAdmin();
     }
