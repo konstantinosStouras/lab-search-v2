@@ -269,6 +269,7 @@ window.SVFirebase = (function () {
   // ---- participant record (§16.1) -----------------------------------------
   function participantRef(runId, code) { return sdk.fs.doc(db, C.participants, runId + '__' + String(code).toUpperCase()); }
   var participantVersions = Object.create(null);
+  var participantWrites = Object.create(null);
   function saveParticipant(runId, code, obj) {
     if (!configured) return Promise.resolve(false);
     return init().then(ensureAuth).then(function () {
@@ -278,7 +279,9 @@ window.SVFirebase = (function () {
       var withUid = Object.assign({}, obj, { uid: uid() });
       var platform = typeof window.simpReadHandoff === 'function' && window.simpReadHandoff('search-v2');
       if (platform) {
-        var key = runId + '__' + String(code).toUpperCase(), expected = participantVersions[key] || 0;
+        var key = runId + '__' + String(code).toUpperCase();
+        var operation = (participantWrites[key] || Promise.resolve()).catch(function () {}).then(function () {
+        var expected = participantVersions[key] || 0;
         return sdk.fs.runTransaction(db, function (tx) {
           var ref = participantRef(runId, code);
           return tx.get(ref).then(function (snap) {
@@ -287,6 +290,9 @@ window.SVFirebase = (function () {
             tx.set(ref, Object.assign({}, withUid, {platformRevision: actual + 1}), {merge: true});
           });
         }).then(function () { participantVersions[key] = expected + 1; });
+        });
+        participantWrites[key] = operation;
+        return operation;
       }
       return sdk.fs.setDoc(participantRef(runId, code), withUid, { merge: true });
     }).then(function () { return true; }).catch(function () { return false; });
@@ -317,7 +323,8 @@ window.SVFirebase = (function () {
       })
       .then(function (s) {
         var data = s.exists() ? s.data() : null;
-        participantVersions[runId + '__' + String(code).toUpperCase()] = data ? (data.platformRevision || 0) : 0;
+        var key = runId + '__' + String(code).toUpperCase();
+        if (!(key in participantVersions)) participantVersions[key] = data ? (data.platformRevision || 0) : 0;
         return data;
       })
       .catch(function (error) {

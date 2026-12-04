@@ -119,7 +119,7 @@ try{
   await page.locator('#btn-survey').click();await page.waitForSelector('#s-debrief.active, #s-done.active');
   if(await page.locator('#s-debrief.active').count())await page.locator('#btn-debrief').click();
   await page.waitForSelector('#s-done.active');
-  await page.waitForFunction(async tag=>{const r=await SVFirebase.getParticipant(tag,tag);return r&&r.completed&&r.rounds_done===28;},tag,{timeout:60000});
+  await waitForBackend(async tag=>{const r=await SVFirebase.getParticipant(tag,tag);return r&&r.completed&&r.rounds_done===28;},tag,{timeout:60000});
   receipt.participant=await page.evaluate(tag=>SVFirebase.getParticipant(tag,tag),tag);
   receipt.events=await page.evaluate(()=>Logger.getEvents());
   for(const [key,value]of Object.entries(receipt.launchProfile))if(key in profile||key==='createdAt'||key==='updatedAt')check(receipt.participant.platform[key]===value,'persisted Search profile: '+key);
@@ -134,7 +134,7 @@ try{
     const {runIdeaSmoke}=await import(pathToFileURL(modulePath));
     receipt.idea=await runIdeaSmoke({context,platform,launchProfile:receipt.launchProfile,platformUid:receipt.platformUid,sessionId:process.env.LIVE_IDEA_SESSION,output});
   }
-  await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&JSON.parse(p.state_json||'{}').phase==='done';},tag,{timeout:60000});
+  await waitForBackend(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&JSON.parse(p.state_json||'{}').phase==='done';},tag,{timeout:60000});
   await freshBrowser('#s-done.active');const final=await page.evaluate(tag=>JSON.parse(localStorage.getItem('searchv2:v4:state:'+encodeURIComponent(tag)+':'+encodeURIComponent(tag))),tag);check(final.completed&&final.results.length===28&&final.totalScore===receipt.participant.total_score,'completed results survive another entirely fresh browser');
   receipt.passed=true;receipt.finishedAt=new Date().toISOString();
   console.log('LIVE PLATFORM SMOKE PASSED: '+receipt.checks.length+' checks; 28 rounds; synthetic tag '+tag);

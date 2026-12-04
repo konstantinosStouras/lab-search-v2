@@ -99,6 +99,11 @@ async function client(id) {
   const writes=await Promise.all([first.api.saveParticipant('run1','REV',{score:123}),second.api.saveParticipant('run1','REV',{score:456})]);
   assert.equal(writes.filter(Boolean).length,1,'only one browser can save the same progress revision');
   const final=await first.api.getParticipant('run1','REV');assert.equal(final.platformRevision,1);assert.equal(final.score,writes[0]?123:456);
+  const active=writes[0]?first:second,stale=writes[0]?second:first;
+  const queued=await Promise.all(Array.from({length:8},(_,i)=>active.api.saveParticipant('run1','REV',{score:i})));
+  assert(queued.every(Boolean),'one browser queues its own overlapping saves without false conflicts');
+  const latest=await stale.api.getParticipant('run1','REV');assert.equal(latest.score,7);assert.equal(latest.platformRevision,9);
+  assert.equal(await stale.api.saveParticipant('run1','REV',{score:999}),false,'status reads cannot authorize overwriting from stale local state');
   console.log('PASS platform concurrency: shared authenticated identity, one progress-revision winner, stale browser cannot overwrite saved work');
   console.log('PASS real Firebase: 16 concurrent duplicate claims, one winner/counter increment; 16 distinct full profiles; cross-user reads/writes denied; retry/collision/run isolation; closed-run and forged-server-event denial; preloaded codes; authorized device release with preserved data');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
