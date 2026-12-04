@@ -52,11 +52,12 @@ try{
   await page.goto(new URL(launch,base).href,{waitUntil:'domcontentloaded'});
   await page.waitForSelector('#s-consent.active, #s-instructions.active',{timeout:60000});
   check((await page.evaluate(()=>SVApp.state())).code===tag,'Search uses the registered student ID');
+  async function waitForBackend(predicate,arg,options={}){const deadline=Date.now()+(options.timeout||60000);while(Date.now()<deadline){if(await page.evaluate(predicate,arg))return;await page.waitForTimeout(200);}throw Error('Timed out waiting for confirmed backend state');}
   receipt.searchUid=await page.evaluate(()=>SVFirebase.uid());
   if(await page.locator('#s-consent.active').count()){await page.locator('#consent-box').check();await page.locator('#btn-consent').click();}
   await page.waitForSelector('#s-instructions.active');
   check(await page.locator('#s-registration.active').count()===0,'Search does not repeat registration');
-  await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.state_json;},tag);
+  await waitForBackend(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.state_json;},tag);
   const before=await page.evaluate(()=>SVApp.state());
   receipt.firstUid=await page.evaluate(()=>SVFirebase.uid());
   await context.close(); context=await setupContext(); platform=await context.newPage();
@@ -87,8 +88,8 @@ try{
     }
     if(screen==='s-blockintro'){await page.locator('#btn-bi').click();continue;}
     if(screen==='s-interstitial'){
-      const state=await page.evaluate(()=>SVApp.state());
-      if(!scoredSwap&&state.results.length>=3){scoredSwap=true;await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.rounds_done>=3;},tag,{timeout:60000});await freshBrowser('#s-interstitial.active');const resumed=await page.evaluate(()=>SVApp.state());assert.deepEqual(resumed.results,state.results);check(resumed.totalScore===state.totalScore&&resumed.roundPtr===state.roundPtr,'fresh browser preserves completed scored round results, total and exact progress');}
+      const state=await page.evaluate(tag=>JSON.parse(localStorage.getItem('searchv2:v4:state:'+encodeURIComponent(tag)+':'+encodeURIComponent(tag))),tag);
+      if(!scoredSwap&&state.results.length>=3){scoredSwap=true;await waitForBackend(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&p.rounds_done>=3;},tag,{timeout:60000});await freshBrowser('#s-interstitial.active');const resumed=await page.evaluate(tag=>JSON.parse(localStorage.getItem('searchv2:v4:state:'+encodeURIComponent(tag)+':'+encodeURIComponent(tag))),tag);assert.deepEqual(resumed.results,state.results);check(resumed.totalScore===state.totalScore&&resumed.roundPtr===state.roundPtr,'fresh browser preserves completed scored round results, total and exact progress');}
 
       if(!reloaded){reloaded=true;await page.reload();await page.waitForSelector('#s-interstitial.active',{timeout:60000});check(true,'live progress resumes after reload');}
       await page.locator('#btn-continue').click();continue;
@@ -134,7 +135,7 @@ try{
     receipt.idea=await runIdeaSmoke({context,platform,launchProfile:receipt.launchProfile,platformUid:receipt.platformUid,sessionId:process.env.LIVE_IDEA_SESSION,output});
   }
   await page.waitForFunction(async tag=>{const p=await SVFirebase.getParticipant(tag,tag);return p&&JSON.parse(p.state_json||'{}').phase==='done';},tag,{timeout:60000});
-  await freshBrowser('#s-done.active');const final=await page.evaluate(()=>SVApp.state());check(final.completed&&final.results.length===28&&final.totalScore===receipt.participant.total_score,'completed results survive another entirely fresh browser');
+  await freshBrowser('#s-done.active');const final=await page.evaluate(tag=>JSON.parse(localStorage.getItem('searchv2:v4:state:'+encodeURIComponent(tag)+':'+encodeURIComponent(tag))),tag);check(final.completed&&final.results.length===28&&final.totalScore===receipt.participant.total_score,'completed results survive another entirely fresh browser');
   receipt.passed=true;receipt.finishedAt=new Date().toISOString();
   console.log('LIVE PLATFORM SMOKE PASSED: '+receipt.checks.length+' checks; 28 rounds; synthetic tag '+tag);
 }catch(error){receipt.error=String(error.stack||error);throw error;}

@@ -3,6 +3,7 @@ const {createHash}=require('node:crypto');
 const PROJECT='simulation-platform-233cf';
 const norm=x=>String(x||'').trim().toLowerCase();
 const hash=x=>createHash('sha256').update(x).digest('hex');
+const PROFILE_FIELDS=['name','email','studentId','age','gender','nationality','country','levelOfStudy','workExperience','occupation','industry','englishFluency','createdAt','updatedAt'];
 function decode(v){if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('nullValue'in v)return null;if('integerValue'in v)return Number(v.integerValue);if('arrayValue'in v)return(v.arrayValue.values||[]).map(decode);return Object.fromEntries(Object.entries(v.mapValue?.fields||{}).map(([k,x])=>[k,decode(x)]));}
 exports.createPlatformResume=function({admin,db,HttpsError,readDocument,verifyToken,mintToken}){
  async function read(token,path,optional=false){
@@ -34,6 +35,18 @@ exports.createPlatformResume=function({admin,db,HttpsError,readDocument,verifyTo
    if(row.platformRecordId&&row.platformRecordId!==recordId)throw new HttpsError('permission-denied','This participant belongs to another platform registration.');
    if(b.exists&&b.data().recordId!==recordId)throw new HttpsError('permission-denied','This participant belongs to another platform registration.');
    if((profile.email&&norm(profile.email)!==norm(student.email))||(profile.studentId&&norm(profile.studentId)!==norm(code)))throw new HttpsError('permission-denied','Saved Search progress belongs to another registration.');
+   if(p.exists){
+    function filled(original){const result={...(original||{})};for(const k of PROFILE_FIELDS)if(!(k in result)&&student[k]!=null)result[k]=student[k];return result;}
+    const patch={platform:filled(saved.platform)};
+    if(saved.state_json){
+     let state;try{state=JSON.parse(saved.state_json);}catch(e){throw new HttpsError('failed-precondition','Saved Search progress needs instructor review.');}
+     if(!state||typeof state!=='object'||Array.isArray(state))throw new HttpsError('failed-precondition','Saved Search progress needs instructor review.');
+     const prior=state.platform?.profile||state.platform||{};
+     if((prior.email&&norm(prior.email)!==norm(student.email))||(prior.studentId&&norm(prior.studentId)!==norm(code)))throw new HttpsError('permission-denied','Saved Search progress belongs to another registration.');
+     state.platform=filled(state.platform||saved.platform);patch.state_json=JSON.stringify(state);
+    }
+    tx.set(participant,patch,{merge:true});
+   }
    if(r.exists){tx.set(roster,{claimedByUid:uid,platformRecordId:recordId,platformResumeVersion:1},{merge:true});}
    tx.set(binding,{recordId});
    // New entrants still go through the ordinary claim, entry-window and assignment checks.

@@ -644,6 +644,10 @@ its sequence, participant snapshot, rounds or historical events. A private
 binding prevents a different platform registration from acquiring the same
 participant. Historical events remain immutable; their current authorized
 participant can acknowledge identical retries after an identity migration.
+For legacy records containing only a session label, missing registration fields
+are filled from the verified platform record in both the participant snapshot
+and resumable state. Existing registration values and all saved gameplay stay
+intact. Invalid or conflicting saved state is held for review.
 Standalone visits retain the original device-claim restrictions and instructor
 release workflow. A failed platform verification or progress fetch blocks entry
 with retry instructions rather than starting an empty replacement session.
